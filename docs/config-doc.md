@@ -1,0 +1,518 @@
+# Hướng Dẫn Viết Config (`sync.yaml`)
+
+File `config/sync.yaml` là nơi khai báo toàn bộ cấu hình của IndexSync. Không cần rebuild khi thay đổi file này.
+
+---
+
+## Biến Môi Trường (`${VAR}`)
+
+Bất kỳ giá trị nào trong YAML đều có thể tham chiếu biến môi trường bằng syntax `${VAR}`.
+Dùng để **không phải ghi trực tiếp** connection string, password, API key vào file config.
+
+### Syntax
+
+| Cú pháp | Ý nghĩa |
+|:--------|:--------|
+| `${VAR}` | Thay thế bằng giá trị của biến `VAR`. Nếu không tồn tại → giữ nguyên `${VAR}` và log warning |
+| `${VAR:-default}` | Thay thế bằng `VAR`, nếu không tồn tại → dùng `default` |
+
+### Ví Dụ
+
+```yaml
+elasticsearch:
+  username: "${ES_USERNAME}"
+  password: "${ES_PASSWORD}"
+
+minio:
+  access_key: "${MINIO_ACCESS_KEY}"
+  secret_key: "${MINIO_SECRET_KEY}"
+
+jobs:
+  - name: "documents"
+    source:
+      connection_string: "${DB_CONNECTION_STRING}"
+
+log_level: "${LOG_LEVEL:-Information}"    # Mặc định "Information" nếu không set
+```
+
+Có thể **lồng nhiều biến** trong một chuỗi:
+
+```yaml
+source:
+  connection_string: "Server=${DB_HOST};Database=${DB_NAME};User=${DB_USER};Password=${DB_PASS}"
+```
+
+### Sử Dụng Với Docker
+
+```bash
+docker run -d \
+  -e ES_PASSWORD=secret123 \
+  -e DB_CONNECTION_STRING="Server=db;Database=mydb;..." \
+  -e MINIO_ACCESS_KEY=admin \
+  -e MINIO_SECRET_KEY=admin123 \
+  -v ./config:/app/config \
+  indexsync:latest
+```
+
+Hoặc dùng file `.env` với Docker Compose:
+
+```yaml
+# docker-compose.yml
+services:
+  indexsync:
+    image: indexsync:latest
+    env_file: .env
+    volumes:
+      - ./config:/app/config
+```
+
+```env
+# .env (KHÔNG commit file này vào Git)
+ES_PASSWORD=secret123
+DB_CONNECTION_STRING=Server=db;Database=mydb;User=sa;Password=P@ss;TrustServerCertificate=True
+MINIO_ACCESS_KEY=admin
+MINIO_SECRET_KEY=admin123
+```
+
+> [!CAUTION]
+> Thêm `.env` vào `.gitignore` để tránh lộ secret. File `sync.yaml` giờ an toàn để commit vì chỉ chứa placeholder.
+
+### Các Field Nên Dùng Biến Môi Trường
+
+| Section | Field | Ví dụ biến |
+|:--------|:------|:-----------|
+| `elasticsearch` | `username`, `password` | `${ES_USERNAME}`, `${ES_PASSWORD}` |
+| `minio` | `access_key`, `secret_key` | `${MINIO_ACCESS_KEY}`, `${MINIO_SECRET_KEY}` |
+| `jobs[].source` | `connection_string` | `${SOURCE_DB_CONNSTR}` |
+| `jobs[].target` | `connection_string` | `${TARGET_DB_CONNSTR}` |
+| `checkpoint` | `connection_string` | `${CHECKPOINT_CONNSTR:-Data Source=data/checkpoint.db}` |
+
+---
+
+## Cấu Trúc Tổng Quan
+
+```yaml
+elasticsearch:   # Kết nối Elasticsearch
+checkpoint:      # Lưu tiến độ (SQLite)
+health:          # HTTP health check
+tika:            # Apache Tika (bóc tách file)
+minio:           # MinIO / S3 (lưu trữ file)
+log_level:       # Mức log
+dev_mode:        # Chế độ thử nghiệm
+jobs:            # Danh sách sync job
+  - name: ...
+```
+
+---
+
+## `elasticsearch` — Kết Nối Elasticsearch
+
+```yaml
+elasticsearch:
+  urls:
+    - "http://elasticsearch:9200"     # Có thể khai báo nhiều node
+    - "http://elasticsearch2:9200"
+  username: "elastic"                 # Bỏ trống nếu không dùng auth
+  password: "changeme"
+  max_retries: 3                      # Số lần retry khi bulk fail
+  retry_delay_seconds: 5              # Thời gian chờ giữa mỗi retry
+  mappings_directory: "mappings"      # Thư mục chứa file mapping JSON
+  ignore_ssl_errors: false            # true = bỏ qua SSL cert (CHỈ DÙNG DEV)
+```
+
+> [!CAUTION]
+> `ignore_ssl_errors: true` chỉ dùng trong môi trường phát triển với self-signed certificate. **Không bao giờ bật trong production.**
+
+---
+
+## `checkpoint` — Lưu Tiến Độ
+
+```yaml
+checkpoint:
+  connection_string: "Data Source=data/checkpoint.db"
+```
+
+SQLite tự tạo file nếu chưa tồn tại. Thư mục `data/` phải tồn tại (hoặc mount volume).
+
+---
+
+## `health` — Health Check
+
+```yaml
+health:
+  enabled: true
+  port: 8080      # Truy cập: http://localhost:8080/health
+```
+
+Trả về `{"status":"Healthy"}` khi service đang chạy. Dùng cho Kubernetes liveness probe.
+
+---
+
+## `tika` — Apache Tika (Bóc Tách Văn Bản File)
+
+```yaml
+tika:
+  url: "http://tika:9998"
+```
+
+Cần thiết khi script dùng `tika.ExtractTextAsync(...)` hoặc `minio.GetAndExtractTextAsync(...)`.
+Nếu không dùng tính năng bóc tách file, có thể để trống.
+
+---
+
+## `minio` — Object Storage
+
+```yaml
+minio:
+  endpoint: "minio:9000"             # host:port (không có http://)
+  access_key: "minioadmin"
+  secret_key: "minioadmin"
+  default_bucket: "documents"        # Bucket mặc định nếu script không chỉ định
+  use_ssl: false                     # true = dùng HTTPS
+  ignore_ssl_errors: false           # true = bỏ qua SSL cert (CHỈ DÙNG DEV)
+```
+
+---
+
+## `log_level` — Mức Log
+
+```yaml
+log_level: "Information"   # Debug | Information | Warning | Error
+```
+
+| Mức | Hiển thị |
+|:----|:---------|
+| `Debug` | Tất cả log, kể cả server batch detail của MongoDB streaming |
+| `Information` | Thông tin cycle, summary, progress (khuyên dùng production) |
+| `Warning` | Cảnh báo (SSL bypass, mapping fail...) |
+| `Error` | Chỉ lỗi nghiêm trọng |
+
+---
+
+## `dev_mode` — Chế Độ Thử Nghiệm
+
+Dùng để test script mà không ảnh hưởng dữ liệu production.
+
+```yaml
+dev_mode:
+  enabled: true            # Bật/tắt dev mode
+  max_rows: 10             # Giới hạn số dòng đọc mỗi cycle (mỗi job)
+  print_sample: 3          # In N document đầu tiên ra console
+  print_format: "json"     # "json" (đẹp) hoặc "table" (compact)
+  skip_indexing: true      # Không đẩy vào Elasticsearch thật
+  skip_checkpoint: true    # Không lưu watermark vào SQLite
+  skip_mapping: true       # Không tạo/cập nhật ES mapping
+  single_cycle: true       # Chạy 1 cycle rồi thoát
+```
+
+> [!TIP]
+> Workflow thử nghiệm chuẩn: bật tất cả các `skip_*: true`, đặt `max_rows: 10`, chạy `dotnet run`. Xem output JSON trên console. Khi ổn, tắt `dev_mode.enabled: false`.
+
+---
+
+## `jobs` — Định Nghĩa Sync Job
+
+Mỗi job là một nguồn dữ liệu → một target đích. Có thể có nhiều job, mỗi job có thể ghi vào target khác nhau.
+
+### Cấu Trúc Job Đầy Đủ
+
+```yaml
+jobs:
+  - name: "documents"               # Tên job — dùng làm key checkpoint, phải duy nhất
+    enabled: true                   # false = tắt job này
+
+    source:
+      type: "sqlserver"             # "sqlserver" | "mongodb"
+      connection_string: "Server=db;Database=mydb;User=sa;Password=pass;TrustServerCertificate=True"
+
+      # ── SQL Server ──────────────────────────
+      query_file: "queries/documents.sql"
+
+      # ── MongoDB ─────────────────────────────
+      # database: "mydb"
+      # collection: "documents"
+      # pipeline_file: "queries/documents.json"
+      # read_mode: "streaming"      # "paginated" (default) | "streaming"
+
+      # ── Watermark ───────────────────────────
+      watermark:
+        column: "UpdatedTime"       # Tên cột watermark trong kết quả query
+        type: "datetime"            # "datetime" | "int64"
+        overlap_seconds: 60         # Lùi watermark_from lại Ns để bắt transaction chậm
+        window_size: 3600           # Max giây (datetime) hoặc ID range (int64) mỗi cycle. 0 = không giới hạn
+        initial_watermark: "2025-01-01T00:00:00Z"  # Điểm bắt đầu lần chạy đầu tiên
+
+      polling_interval_seconds: 5   # Thời gian nghỉ giữa 2 cycle khi đã bắt kịp "now"
+      batch_size: 5000              # SQL: FETCH N rows. MongoDB: cursor batch size
+
+    target:
+      type: "elasticsearch"          # "elasticsearch" (mặc định) | "mongodb" | "sqlserver"
+      index: "documents"            # Tên ES index (khi type=elasticsearch)
+      id_field: "Id"                # Cột dùng làm document ID
+      routing_field: ""             # ES only: cột dùng làm routing key (join index)
+
+      # ── MongoDB target ───────────────────────
+      # connection_string: "mongodb://localhost:27017"
+      # database: "targetdb"
+      # collection: "synced_data"
+
+      # ── SQL Server target ────────────────────
+      # connection_string: "Server=...;Database=TargetDB;..."
+      # table: "dbo.Events"
+      # insert_if_not_exists: true   # false = chỉ UPDATE, không INSERT row mới
+
+    script_file: "scripts/documents.csx"  # Tùy chọn: bỏ trống nếu không cần transform
+
+    pipeline:
+      reader_channel_size: 10000    # Buffer Reader→Transform (docs in memory)
+      indexer_channel_size: 5000    # Buffer Transform→Indexer (docs in memory)
+      transform_workers: 4          # Số luồng xử lý script song song
+      bulk_size: 1000               # Số document mỗi ES bulk request
+      max_bulk_bytes: 52428800      # 50MB — flush sớm nếu payload quá lớn (tránh HTTP 413)
+      flush_interval_seconds: 5     # Force flush dù chưa đủ bulk_size
+```
+
+---
+
+## Chi Tiết Từng Tham Số Quan Trọng
+
+### `watermark.type`
+
+| Giá trị | Ý nghĩa | Ví dụ cột |
+|:--------|:--------|:----------|
+| `datetime` | Cột thời gian cập nhật | `UpdatedAt DATETIME`, `ModifiedTime DATETIME2` |
+| `int64` | ID tự tăng hoặc sequence number | `Id BIGINT IDENTITY`, `Sequence BIGINT` |
+
+### `watermark.window_size`
+
+```
+window_size: 3600   → mỗi cycle xử lý tối đa 1 giờ
+window_size: 86400  → mỗi cycle xử lý tối đa 1 ngày
+window_size: 0      → không giới hạn (lấy hết đến hiện tại)
+```
+
+> [!WARNING]
+> Với collection lớn (>500K docs/giờ), `window_size: 0` có thể gây query timeout hoặc OOM.
+> Khuyên dùng `window_size: 3600` làm điểm bắt đầu, sau đó tune theo performance thực tế.
+
+### `watermark.initial_watermark`
+
+Chỉ có hiệu lực lần chạy đầu tiên (chưa có checkpoint trong SQLite).
+
+```yaml
+# DateTime: ISO 8601 string
+initial_watermark: "2025-01-01T00:00:00Z"
+
+# Int64: số nguyên dạng string
+initial_watermark: "100000"
+```
+
+### `read_mode` (chỉ MongoDB)
+
+```yaml
+read_mode: "paginated"   # pipeline phải có $$offset, $$limit — xem query-mongodb-doc.md
+read_mode: "streaming"   # pipeline chỉ cần $$watermark_from, $$watermark_to — khuyên dùng
+```
+
+### `target.type`
+
+| Giá trị | Đích | Upsert strategy |
+|:--------|:-----|:----------------|
+| `elasticsearch` | ES `_bulk` API (index action) | Ghi đè toàn bộ document theo `_id` |
+| `mongodb` | MongoDB `BulkWrite` + `$set` | **Partial update** — chỉ set field có trong document |
+| `sqlserver` | SQL Server `MERGE` | Update column có trong batch, tùy chọn INSERT |
+
+### `routing_field` (Elasticsearch Join Index)
+
+Dùng khi index có cấu trúc parent-child (join field). Field này bị xóa khỏi document trước khi index.
+Bị bỏ qua khi target không phải ES.
+
+```yaml
+target:
+  index: "orders"
+  id_field: "Id"
+  routing_field: "ParentId"   # Giá trị của ParentId sẽ dùng làm routing key
+```
+
+### `insert_if_not_exists` (SQL Server Target)
+
+Chỉ có tác dụng khi `target.type: "sqlserver"`.
+
+```yaml
+insert_if_not_exists: true    # (mặc định) — MERGE: UPDATE nếu có, INSERT nếu chưa có
+insert_if_not_exists: false   # MERGE: chỉ UPDATE row đã tồn tại, bỏ qua row mới
+```
+
+### `pipeline.max_bulk_bytes`
+
+Indexer flush sớm khi tổng byte của batch vượt ngưỡng này (dù chưa đủ `bulk_size`).
+Mặc định 50MB — an toàn dưới giới hạn 100MB của ES.
+
+```yaml
+max_bulk_bytes: 52428800    # 50 MB (mặc định)
+max_bulk_bytes: 10485760    # 10 MB (nếu document rất lớn, vẫn bị 413)
+```
+
+### `transform_workers`
+
+Số luồng xử lý script song song. Script chạy **async** nên tăng workers giúp khi script có I/O (tải file, gọi API).
+
+```yaml
+transform_workers: 1    # Script không có I/O, hoặc cần xử lý tuần tự
+transform_workers: 4    # Phù hợp khi script tải file từ MinIO (mặc định)
+transform_workers: 8    # Khi Tika/MinIO có thể handle nhiều request song song
+```
+
+---
+
+## Ví Dụ Config Hoàn Chỉnh
+
+### SQL Server + Script Đơn Giản
+
+```yaml
+elasticsearch:
+  urls: ["http://localhost:9200"]
+
+checkpoint:
+  connection_string: "Data Source=data/checkpoint.db"
+
+log_level: "Information"
+
+jobs:
+  - name: "products"
+    enabled: true
+    source:
+      type: "sqlserver"
+      connection_string: "Server=localhost;Database=shop;User=sa;Password=P@ss;TrustServerCertificate=True"
+      query_file: "queries/products.sql"
+      watermark:
+        column: "UpdatedTime"
+        type: "datetime"
+        overlap_seconds: 60
+        window_size: 3600
+        initial_watermark: "2025-01-01"
+      polling_interval_seconds: 10
+      batch_size: 5000
+    target:
+      index: "products"
+      id_field: "ProductId"
+    script_file: "scripts/products.csx"
+    pipeline:
+      transform_workers: 2
+      bulk_size: 1000
+```
+
+### MongoDB Streaming → Elasticsearch
+
+```yaml
+elasticsearch:
+  urls: ["https://es.internal:9200"]
+  username: "elastic"
+  password: "secret"
+  ignore_ssl_errors: true
+
+tika:
+  url: "http://tika:9998"
+
+minio:
+  endpoint: "minio.internal:9000"
+  access_key: "minioadmin"
+  secret_key: "minioadmin"
+  default_bucket: "documents"
+  use_ssl: true
+  ignore_ssl_errors: true
+
+jobs:
+  - name: "documents"
+    enabled: true
+    source:
+      type: "mongodb"
+      connection_string: "mongodb://user:pass@mongo:27017"
+      database: "filestore"
+      collection: "documents"
+      pipeline_file: "queries/documents.json"
+      read_mode: "streaming"
+      watermark:
+        column: "updatedAt"
+        type: "datetime"
+        overlap_seconds: 30
+        window_size: 3600
+        initial_watermark: "2025-06-01T00:00:00Z"
+      polling_interval_seconds: 5
+      batch_size: 2000
+    target:
+      index: "documents"
+      id_field: "Id"
+    script_file: "scripts/documents.csx"
+    pipeline:
+      transform_workers: 8
+      bulk_size: 500
+      max_bulk_bytes: 20971520    # 20MB — document lớn (PDF)
+      flush_interval_seconds: 3
+```
+
+### SQL Server → MongoDB Target (Partial Update)
+
+```yaml
+elasticsearch:
+  urls: ["http://localhost:9200"]    # Giữ cho backward compat, không dùng
+
+jobs:
+  - name: "sync_orders_to_mongo"
+    enabled: true
+    source:
+      type: "sqlserver"
+      connection_string: "Server=db;Database=Orders;User=sa;Password=P@ss;TrustServerCertificate=True"
+      query_file: "queries/orders.sql"
+      watermark:
+        column: "UpdatedTime"
+        type: "datetime"
+        overlap_seconds: 60
+        window_size: 3600
+      polling_interval_seconds: 5
+      batch_size: 5000
+    target:
+      type: "mongodb"
+      connection_string: "mongodb://localhost:27017"
+      database: "warehouse"
+      collection: "orders"
+      id_field: "OrderId"
+    script_file: "scripts/orders.csx"
+```
+
+> [!NOTE]
+> MongoDB target dùng **partial update** (`$set`): chỉ update các field có trong document output, không ghi đè toàn bộ document.
+
+### MongoDB → SQL Server Target (Update Only)
+
+```yaml
+elasticsearch:
+  urls: ["http://localhost:9200"]
+
+jobs:
+  - name: "sync_events_to_sql"
+    enabled: true
+    source:
+      type: "mongodb"
+      connection_string: "mongodb://localhost:27017"
+      database: "eventstore"
+      collection: "events"
+      pipeline_file: "queries/events.json"
+      read_mode: "streaming"
+      watermark:
+        column: "updatedAt"
+        type: "datetime"
+        overlap_seconds: 30
+      polling_interval_seconds: 10
+      batch_size: 2000
+    target:
+      type: "sqlserver"
+      connection_string: "Server=db;Database=Analytics;User=sa;Password=P@ss;TrustServerCertificate=True"
+      table: "dbo.Events"
+      id_field: "EventId"
+      insert_if_not_exists: false    # Chỉ UPDATE, không INSERT row mới
+```
+
+> [!IMPORTANT]
+> SQL Server target yêu cầu **bảng phải tồn tại trước**. IndexSync không tự tạo bảng.
+> Column mapping tự động: key trong Dictionary output = tên column trong bảng.

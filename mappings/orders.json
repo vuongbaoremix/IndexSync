@@ -1,0 +1,48 @@
+{
+    "settings": {
+        "number_of_shards": 1,
+        "number_of_replicas": 1,
+        "analysis": {
+            "analyzer": {
+                "vi_analyzer": {
+                    "type": "custom",
+                    "tokenizer": "standard",
+                    "filter": ["lowercase", "asciifolding"]
+                }
+            }
+        }
+    },
+    "mappings": {
+        "properties": {
+            "Id":            { "type": "integer" },
+            "OrderCode":     { "type": "keyword" },
+            "OrderDate":     { "type": "date", "format": "yyyy-MM-dd'T'HH:mm:ss||yyyy-MM-dd||epoch_millis" },
+            "Status":        { "type": "integer" },
+            "StatusText":    { "type": "keyword" },
+            "UpdatedTime":   { "type": "date" },
+            "Disabled":      { "type": "boolean" },
+
+            "CustomerName":  { 
+                "type": "text", 
+                "analyzer": "vi_analyzer",
+                "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } }
+            },
+            "Email":         { "type": "keyword" },
+            "Phone":         { "type": "keyword" },
+
+            "ProductName":   { 
+                "type": "text",
+                "analyzer": "vi_analyzer",
+                "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } }
+            },
+            "Category":      { "type": "keyword" },
+            "Brand":         { "type": "keyword" },
+
+            "Quantity":      { "type": "integer" },
+            "UnitPrice":     { "type": "float" },
+            "TotalAmount":   { "type": "float" },
+
+            "SearchText":    { "type": "text", "analyzer": "vi_analyzer" }
+        }
+    }
+}

@@ -1,0 +1,16 @@
+{
+    "settings": {
+        "number_of_shards": 1,
+        "number_of_replicas": 0
+    },
+    "mappings": {
+        "properties": {
+            "_id":           { "type": "keyword" },
+            "username":      { "type": "keyword" },
+            "email":         { "type": "keyword" },
+            "fullName":      { "type": "text", "fields": { "keyword": { "type": "keyword" } } },
+            "avatar":        { "type": "keyword", "index": false },
+            "updatedAt":     { "type": "date" }
+        }
+    }
+}

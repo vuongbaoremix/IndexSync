@@ -1,0 +1,32 @@
+[
+    {
+        "$match": {
+            "updatedAt": {
+                "$gt": "$$watermark_from",
+                "$lte": "$$watermark_to"
+            }
+        }
+    },
+    {
+        "$lookup": {
+            "from": "profiles",
+            "localField": "_id",
+            "foreignField": "userId",
+            "as": "profile"
+        }
+    },
+    { "$unwind": { "path": "$profile", "preserveNullAndEmptyArrays": true } },
+    {
+        "$project": {
+            "_id": 1,
+            "username": 1,
+            "email": 1,
+            "updatedAt": 1,
+            "fullName": "$profile.fullName",
+            "avatar": "$profile.avatar"
+        }
+    },
+    { "$sort": { "updatedAt": 1 } },
+    { "$skip": "$$offset" },
+    { "$limit": "$$limit" }
+]

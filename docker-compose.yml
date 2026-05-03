@@ -1,0 +1,33 @@
+version: '3.8'
+
+services:
+  indexsync:
+    build: .
+    volumes:
+      - ./config:/app/config
+      - ./queries:/app/queries
+      - ./scripts:/app/scripts
+      - ./mappings:/app/mappings
+      - indexsync-data:/app/data
+    environment:
+      - DOTNET_ENVIRONMENT=Development
+    depends_on:
+      - elasticsearch
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+
+volumes:
+  indexsync-data:
+  es-data:

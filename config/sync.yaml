@@ -1,0 +1,151 @@
+elasticsearch:
+  urls: 
+    - "http://localhost:9200"
+  username: ""
+  password: ""
+  max_retries: 3
+  retry_delay_seconds: 5
+  mappings_directory: "mappings"
+
+checkpoint:
+  connection_string: "Data Source=data/checkpoint.db"
+
+health:
+  enabled: true
+  port: 8080
+
+tika:
+  url: "http://localhost:9998"
+
+minio:
+  endpoint: "localhost:9000"
+  access_key: "minioadmin"
+  secret_key: "minioadmin"
+  default_bucket: "documents"
+  use_ssl: false
+
+log_level: "Information"
+
+dev_mode:
+  enabled: true
+  max_rows: 10
+  print_sample: 3
+  print_format: "json"
+  skip_indexing: true
+  skip_checkpoint: true
+  skip_mapping: true
+  single_cycle: true
+
+jobs:
+  # ─── Example: SQL Server Orders ────────────────────────
+  - name: "orders"
+    enabled: true
+    source:
+      type: "sqlserver"
+      connection_string: "Server=localhost;Database=MyDB;User Id=sa;Password=YourPassword;TrustServerCertificate=true"
+      query_file: "queries/orders.sql"
+      watermark:
+        column: "UpdatedTime"
+        type: "datetime"
+        overlap_seconds: 60
+      polling_interval_seconds: 5
+      batch_size: 5000
+    target:
+      index: "orders"
+      id_field: "Id"
+    script_file: "scripts/orders.csx"
+    pipeline:
+      reader_channel_size: 10000
+      indexer_channel_size: 5000
+      transform_workers: 4
+      bulk_size: 1000
+      flush_interval_seconds: 5
+
+  # ─── Example: SQL Server Products (int64 watermark) ────
+  - name: "products"
+    enabled: false
+    source:
+      type: "sqlserver"
+      connection_string: "Server=localhost;Database=MyDB;User Id=sa;Password=YourPassword;TrustServerCertificate=true"
+      query_file: "queries/products.sql"
+      watermark:
+        column: "Sequence"
+        type: "int64"
+        overlap_seconds: 0
+      polling_interval_seconds: 10
+      batch_size: 10000
+    target:
+      index: "products"
+      id_field: "ProductId"
+    script_file: "scripts/products.csx"
+    pipeline:
+      transform_workers: 2
+      bulk_size: 2000
+      flush_interval_seconds: 10
+
+  # ─── Example: MongoDB Users ────────────────────────────
+  - name: "users"
+    enabled: false
+    source:
+      type: "mongodb"
+      connection_string: "mongodb://localhost:27017"
+      database: "mydb"
+      collection: "users"
+      pipeline_file: "queries/users.json"
+      watermark:
+        column: "updatedAt"
+        type: "datetime"
+        overlap_seconds: 60
+      polling_interval_seconds: 10
+      batch_size: 5000
+    target:
+      index: "users"
+      id_field: "_id"
+    pipeline:
+      transform_workers: 2
+      bulk_size: 1000
+      flush_interval_seconds: 5
+
+  # ─── Example: SQL Server → MongoDB Target ──────────────
+  - name: "orders_to_mongo"
+    enabled: false
+    source:
+      type: "sqlserver"
+      connection_string: "Server=localhost;Database=MyDB;User Id=sa;Password=YourPassword;TrustServerCertificate=true"
+      query_file: "queries/orders.sql"
+      watermark:
+        column: "UpdatedTime"
+        type: "datetime"
+        overlap_seconds: 60
+      polling_interval_seconds: 5
+      batch_size: 5000
+    target:
+      type: "mongodb"                        # Ghi vào MongoDB thay vì ES
+      connection_string: "mongodb://localhost:27017"
+      database: "warehouse"
+      collection: "orders"
+      id_field: "OrderId"
+    script_file: "scripts/orders.csx"
+
+  # ─── Example: MongoDB → SQL Server Target ──────────────
+  - name: "events_to_sql"
+    enabled: false
+    source:
+      type: "mongodb"
+      connection_string: "mongodb://localhost:27017"
+      database: "eventstore"
+      collection: "events"
+      pipeline_file: "queries/events.json"
+      read_mode: "streaming"
+      watermark:
+        column: "updatedAt"
+        type: "datetime"
+        overlap_seconds: 30
+      polling_interval_seconds: 10
+      batch_size: 2000
+    target:
+      type: "sqlserver"                      # Ghi vào SQL Server
+      connection_string: "Server=localhost;Database=Analytics;User Id=sa;Password=YourPassword;TrustServerCertificate=true"
+      table: "dbo.Events"
+      id_field: "EventId"
+      insert_if_not_exists: false            # Chỉ UPDATE, không INSERT row mới
