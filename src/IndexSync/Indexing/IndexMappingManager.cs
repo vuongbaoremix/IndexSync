@@ -14,6 +14,9 @@ public class IndexMappingManager
     private readonly ElasticsearchConfig _config;
     private readonly ILogger<IndexMappingManager> _logger;
 
+    // Tracks indices already applied via per-job mapping_file to avoid double-apply
+    private readonly HashSet<string> _appliedIndices = new(StringComparer.OrdinalIgnoreCase);
+
     public IndexMappingManager(ElasticsearchConfig config, ILogger<IndexMappingManager> logger)
     {
         _config = config;
@@ -44,6 +47,7 @@ public class IndexMappingManager
 
     /// <summary>
     /// Apply all mapping files from the mappings directory.
+    /// Skips indices that were already applied via per-job <c>mapping_file</c>.
     /// Creates indices that don't exist, updates mappings for existing ones.
     /// </summary>
     public async Task ApplyAllMappingsAsync(CancellationToken ct = default)
@@ -61,11 +65,22 @@ public class IndexMappingManager
         foreach (var file in files)
         {
             var indexName = Path.GetFileNameWithoutExtension(file);
+            if (_appliedIndices.Contains(indexName))
+            {
+                _logger.LogInformation("Skipping '{Index}' from mappings directory — already applied via per-job mapping_file", indexName);
+                continue;
+            }
             await ApplyMappingAsync(indexName, file, ct);
         }
     }
 
-    private async Task ApplyMappingAsync(string indexName, string filePath, CancellationToken ct)
+    /// <summary>
+    /// Apply a mapping file to a specific index.
+    /// </summary>
+    /// <param name="indexName">Elasticsearch index name (independent of filename).</param>
+    /// <param name="filePath">Path to the JSON mapping file.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task ApplyMappingAsync(string indexName, string filePath, CancellationToken ct)
     {
         try
         {
@@ -104,7 +119,7 @@ public class IndexMappingManager
                 var putResponse = await _httpClient.PutAsync(indexName, createContent, ct);
 
                 if (putResponse.IsSuccessStatusCode)
-                    _logger.LogInformation("Created index '{Index}' with mapping", indexName);
+                    _logger.LogInformation("Created index '{Index}' with mapping from '{File}'", indexName, Path.GetFileName(filePath));
                 else
                 {
                     var body = await putResponse.Content.ReadAsStringAsync(ct);
@@ -112,6 +127,8 @@ public class IndexMappingManager
                         indexName, body[..Math.Min(500, body.Length)]);
                 }
             }
+
+            _appliedIndices.Add(indexName);
         }
         catch (Exception ex)
         {

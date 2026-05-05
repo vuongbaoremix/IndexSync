@@ -220,6 +220,7 @@ Mỗi job là một nguồn dữ liệu → một target đích. Có thể có n
 jobs:
   - name: "documents"               # Tên job — dùng làm key checkpoint, phải duy nhất
     enabled: true                   # false = tắt job này
+    run_once: false                 # true = chạy đến khi bắt kịp "now" rồi tự dừng job này
 
     source:
       type: "sqlserver"             # "sqlserver" | "mongodb"
@@ -249,6 +250,7 @@ jobs:
       type: "elasticsearch"          # "elasticsearch" (mặc định) | "mongodb" | "sqlserver"
       index: "documents"            # Tên ES index (khi type=elasticsearch)
       id_field: "Id"                # Cột dùng làm document ID
+      mapping_file: "mappings/documents.json"  # File mapping JSON cho index này (tùy chọn)
       routing_field: ""             # ES only: cột dùng làm routing key (join index)
 
       # ── MongoDB target ───────────────────────
@@ -275,6 +277,34 @@ jobs:
 ---
 
 ## Chi Tiết Từng Tham Số Quan Trọng
+
+### `run_once` — Chạy Một Lần Rồi Dừng
+
+Khi `run_once: true`, job sẽ chạy liên tục catch-up cho đến khi watermark bắt kịp thời điểm hiện tại
+(không còn dữ liệu mới), sau đó **tự dừng job này**. Các job khác vẫn tiếp tục chạy bình thường.
+
+```yaml
+jobs:
+  - name: "migrate_history"
+    run_once: true          # Chạy đến khi bắt kịp "now" → dừng
+    source:
+      watermark:
+        initial_watermark: "2020-01-01"
+        window_size: 86400  # 1 ngày/cycle — chạy qua 5 năm rồi dừng
+
+  - name: "realtime_sync"
+    run_once: false          # (mặc định) Polling liên tục, không bao giờ dừng
+```
+
+| So sánh | `run_once: true` | `dev_mode.single_cycle` |
+|:--------|:-----------------|:------------------------|
+| Số cycle | N cycles (đến khi catch-up) | Đúng 1 cycle |
+| Ảnh hưởng | Chỉ dừng job này | **Shutdown toàn bộ app** |
+| Lưu checkpoint | ✅ Có | Tùy `skip_checkpoint` |
+| Use case | Migration lịch sử | Debug/test script |
+
+> [!TIP]
+> Kết hợp `run_once: true` với `initial_watermark` và `window_size` để migration dữ liệu lịch sử lớn. Sau khi hoàn thành, đổi `run_once: false` để chuyển sang polling liên tục.
 
 ### `watermark.type`
 
@@ -321,6 +351,54 @@ read_mode: "streaming"   # pipeline chỉ cần $$watermark_from, $$watermark_to
 | `elasticsearch` | ES `_bulk` API (index action) | Ghi đè toàn bộ document theo `_id` |
 | `mongodb` | MongoDB `BulkWrite` + `$set` | **Partial update** — chỉ set field có trong document |
 | `sqlserver` | SQL Server `MERGE` | Update column có trong batch, tùy chọn INSERT |
+
+### `mapping_file` (Elasticsearch Mapping)
+
+Có **2 cách** cấu hình mapping cho index Elasticsearch:
+
+#### Cách 1: Per-job `mapping_file` (khuyên dùng)
+
+Chỉ định file mapping cụ thể cho từng job. **Index name và file name hoàn toàn độc lập.**
+
+```yaml
+target:
+  index: "my_custom_index"                      # Tên index trên ES
+  mapping_file: "mappings/shared_mapping.json"   # File mapping (tên file khác index)
+```
+
+Ưu điểm:
+- Nhiều job có thể dùng cùng 1 file mapping với tên index khác nhau
+- Tên file không bị ràng buộc phải trùng tên index
+- Rõ ràng, dễ kiểm soát
+
+#### Cách 2: Global `mappings_directory` (tự động scan)
+
+Hệ thống tự quét thư mục `elasticsearch.mappings_directory`, mỗi file `.json` → tên index = tên file.
+
+```yaml
+elasticsearch:
+  mappings_directory: "mappings"   # File mappings/orders.json → index "orders"
+```
+
+> [!IMPORTANT]
+> **Thứ tự ưu tiên**: Per-job `mapping_file` được apply **trước**. Nếu index đã được apply qua per-job, thư mục global sẽ **bỏ qua** index đó (không apply lại).
+
+#### Ví dụ kết hợp
+
+```yaml
+elasticsearch:
+  mappings_directory: "mappings"    # Chứa: products.json, categories.json
+
+jobs:
+  - name: "documents"
+    target:
+      index: "documents_v2"                    # Index tên khác file mapping
+      mapping_file: "mappings/documents.json"  # Chỉ định rõ file
+
+  - name: "products"
+    target:
+      index: "products"       # Không có mapping_file → dùng mappings/products.json (auto)
+```
 
 ### `routing_field` (Elasticsearch Join Index)
 

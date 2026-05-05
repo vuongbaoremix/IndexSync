@@ -13,6 +13,14 @@ public class TargetConfig
     public string IdField { get; set; } = "Id";
 
     /// <summary>
+    /// Optional. Path to the JSON mapping file for this index.
+    /// When specified, the mapping is applied on startup using the index name from <see cref="Index"/>.
+    /// Overrides the global <c>elasticsearch.mappings_directory</c> auto-scan for this index.
+    /// Supports absolute and relative paths (relative to BaseDirectory).
+    /// </summary>
+    public string? MappingFile { get; set; }
+
+    /// <summary>
     /// Optional. Field name whose value is used as the Elasticsearch routing key.
     /// Required for child documents in a join (parent-child) index — must match
     /// the parent document's routing so both land on the same shard.

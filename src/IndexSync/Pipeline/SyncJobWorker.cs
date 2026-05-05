@@ -153,6 +153,14 @@ public class SyncJobWorker : BackgroundService
                 }
                 else
                 {
+                    // ── Run-once exit check ──────────────────────────────
+                    if (_job.RunOnce)
+                    {
+                        _logger.LogInformation("[{Job}] ✅ Run-once completed — caught up to current time. Job exiting.",
+                            _job.Name);
+                        break; // Only exits this job's loop, other jobs keep running
+                    }
+
                     // Caught up to "now" — normal polling sleep
                     consecutiveEmptyCycles = 0;
                     effectiveWindowSize = baseWindowSize;

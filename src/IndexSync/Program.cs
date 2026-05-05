@@ -10,11 +10,28 @@ using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
 // ─── Load YAML configuration ─────────────────────────────────────
-var configPath = Path.Combine(AppContext.BaseDirectory, "config", "sync.yaml");
-if (!File.Exists(configPath))
+// SyncConfigPath can be set via: appsettings.json, env var, or CLI arg (--SyncConfigPath=...)
+var bootstrapConfig = new ConfigurationBuilder()
+    .SetBasePath(AppContext.BaseDirectory)
+    .AddJsonFile("appsettings.json", optional: true)
+    .AddJsonFile($"appsettings.{Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production"}.json", optional: true)
+    .AddEnvironmentVariables()
+    .AddCommandLine(args)
+    .Build();
+
+var configRelPath = bootstrapConfig["SyncConfigPath"] ?? "config/sync.yaml";
+
+// Resolve: if absolute, use as-is; otherwise try BaseDirectory then CurrentDirectory
+string configPath;
+if (Path.IsPathRooted(configRelPath))
 {
-    // Fallback: check current directory
-    configPath = Path.Combine(Directory.GetCurrentDirectory(), "config", "sync.yaml");
+    configPath = configRelPath;
+}
+else
+{
+    configPath = Path.Combine(AppContext.BaseDirectory, configRelPath);
+    if (!File.Exists(configPath))
+        configPath = Path.Combine(Directory.GetCurrentDirectory(), configRelPath);
 }
 
 if (!File.Exists(configPath))
@@ -106,7 +123,8 @@ builder.Services.AddHostedService<StartupService>();
 // Register a sync job worker for each enabled job
 foreach (var job in syncConfig.Jobs.Where(j => j.Enabled))
 {
-    builder.Services.AddHostedService(sp =>
+    var capturedJob = job; // capture loop variable for closure safety
+    builder.Services.Add(ServiceDescriptor.Singleton<IHostedService>(sp =>
     {
         var logger = sp.GetRequiredService<ILogger<SyncJobWorker>>();
         var pipelineLogger = sp.GetRequiredService<ILogger<SyncPipeline>>();
@@ -114,11 +132,11 @@ foreach (var job in syncConfig.Jobs.Where(j => j.Enabled))
         var checkpointStore = sp.GetRequiredService<ICheckpointStore>();
 
         // Create data source based on type
-        IDataSource source = job.Source.Type.ToLowerInvariant() switch
+        IDataSource source = capturedJob.Source.Type.ToLowerInvariant() switch
         {
-            "sqlserver" => new SqlServerSource(job.Source, sp.GetRequiredService<ILogger<SqlServerSource>>(), sp.GetRequiredService<IConfiguration>()),
-            "mongodb" => new MongoDbSource(job.Source, sp.GetRequiredService<ILogger<MongoDbSource>>(), sp.GetRequiredService<IConfiguration>()),
-            _ => throw new InvalidOperationException($"Unknown source type: {job.Source.Type}")
+            "sqlserver" => new SqlServerSource(capturedJob.Source, sp.GetRequiredService<ILogger<SqlServerSource>>(), sp.GetRequiredService<IConfiguration>()),
+            "mongodb" => new MongoDbSource(capturedJob.Source, sp.GetRequiredService<ILogger<MongoDbSource>>(), sp.GetRequiredService<IConfiguration>()),
+            _ => throw new InvalidOperationException($"Unknown source type: {capturedJob.Source.Type}")
         };
 
         // Create indexer per-job based on target type
@@ -129,21 +147,21 @@ foreach (var job in syncConfig.Jobs.Where(j => j.Enabled))
         }
         else
         {
-            indexer = (job.Target.Type?.ToLowerInvariant() ?? "elasticsearch") switch
+            indexer = (capturedJob.Target.Type?.ToLowerInvariant() ?? "elasticsearch") switch
             {
-                "mongodb" => new MongoDbIndexer(job.Target, sp.GetRequiredService<ILogger<MongoDbIndexer>>()),
-                "sqlserver" => new SqlServerIndexer(job.Target, sp.GetRequiredService<ILogger<SqlServerIndexer>>()),
+                "mongodb" => new MongoDbIndexer(capturedJob.Target, sp.GetRequiredService<ILogger<MongoDbIndexer>>()),
+                "sqlserver" => new SqlServerIndexer(capturedJob.Target, sp.GetRequiredService<ILogger<SqlServerIndexer>>()),
                 _ => sharedEsIndexer ??= new ElasticsearchIndexer(
                     syncConfig.Elasticsearch,
                     sp.GetRequiredService<ILogger<ElasticsearchIndexer>>()),
             };
         }
 
-        return new SyncJobWorker(job, source, scriptEngine, indexer,
+        return new SyncJobWorker(capturedJob, source, scriptEngine, indexer,
             checkpointStore, logger, pipelineLogger, syncConfig,
             sp.GetRequiredService<IHostApplicationLifetime>(),
             sp.GetRequiredService<TaskCompletionSource>());
-    });
+    }));
 }
 
 var host = builder.Build();
@@ -200,18 +218,22 @@ public class StartupService : BackgroundService
         var isDevMode = _config.DevMode?.Enabled == true;
 
         // Startup Banner
+        const int boxWidth = 52; // inner width between ║ and ║
+        string Pad(string text) => $"║  {text.PadRight(boxWidth - 4)}║";
+
+        var enabledCount = _config.Jobs.Count(j => j.Enabled);
+        var totalCount = _config.Jobs.Count;
+
         _logger.LogInformation("─── STARTUP ────────────────────────────────────────────────────────");
-        _logger.LogInformation("╔══════════════════════════════════════════════════╗");
-        _logger.LogInformation("║  IndexSync v1.0.0                                ║");
-        _logger.LogInformation("║  Mode: {Mode,-41} ║", isDevMode ? "⚠ DEV MODE" : "PRODUCTION");
-        _logger.LogInformation("║  Jobs: {Enabled} enabled / {Total} total                 ║", 
-            _config.Jobs.Count(j => j.Enabled), _config.Jobs.Count);
+        _logger.LogInformation("╔{0}╗", new string('═', boxWidth - 2));
+        _logger.LogInformation(Pad("IndexSync v1.0.0"));
+        _logger.LogInformation(Pad($"Mode: {(isDevMode ? "⚠ DEV MODE" : "PRODUCTION")}"));
+        _logger.LogInformation(Pad($"Jobs: {enabledCount} enabled / {totalCount} total"));
         if (isDevMode)
         {
-            _logger.LogInformation("║  Dev Options: Max rows: {Max}, Skip index: {SkipIdx,-6} ║", 
-                _config.DevMode!.MaxRows, _config.DevMode.SkipIndexing ? "ON" : "OFF");
+            _logger.LogInformation(Pad($"Dev Options: Max rows: {_config.DevMode!.MaxRows}, Skip index: {(_config.DevMode.SkipIndexing ? "ON" : "OFF")}"));
         }
-        _logger.LogInformation("╚══════════════════════════════════════════════════╝");
+        _logger.LogInformation("╚{0}╝", new string('═', boxWidth - 2));
 
         try
         {
@@ -248,6 +270,26 @@ public class StartupService : BackgroundService
             // 3. Apply ES index mappings
             if (!isDevMode || !_config.DevMode!.SkipMapping)
             {
+                // 3a. Apply per-job mapping files (mapping_file in target config)
+                foreach (var job in _config.Jobs.Where(j => j.Enabled
+                    && (string.IsNullOrEmpty(j.Target.Type) || j.Target.Type.Equals("elasticsearch", StringComparison.OrdinalIgnoreCase))
+                    && !string.IsNullOrEmpty(j.Target.MappingFile)))
+                {
+                    var mappingPath = Path.IsPathRooted(job.Target.MappingFile!)
+                        ? job.Target.MappingFile!
+                        : Path.Combine(AppContext.BaseDirectory, job.Target.MappingFile!);
+
+                    if (File.Exists(mappingPath))
+                    {
+                        await _mappingManager.ApplyMappingAsync(job.Target.Index, mappingPath, stoppingToken);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("Mapping file not found for job '{Job}': {Path}", job.Name, mappingPath);
+                    }
+                }
+
+                // 3b. Apply remaining mappings from global directory (skips already-applied indices)
                 await _mappingManager.ApplyAllMappingsAsync(stoppingToken);
                 _logger.LogInformation("[startup] Index mappings verified/applied");
             }

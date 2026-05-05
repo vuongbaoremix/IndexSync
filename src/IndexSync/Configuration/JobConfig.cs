@@ -8,6 +8,12 @@ public class JobConfig
     /// <summary>Whether this job is enabled.</summary>
     public bool Enabled { get; set; } = true;
 
+    /// <summary>
+    /// If true, this job will run until it catches up to "now", then exit gracefully.
+    /// Other jobs continue running normally. Useful for one-time historical data migration.
+    /// </summary>
+    public bool RunOnce { get; set; } = false;
+
     /// <summary>Data source configuration.</summary>
     public SourceConfig Source { get; set; } = new();
 
