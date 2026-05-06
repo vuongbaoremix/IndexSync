@@ -351,6 +351,7 @@ public class SyncPipeline
                 _job.Target.IdField,
                 batch,
                 _job.Target.RoutingField,
+                _job.Target.WriteMode,
                 ct);
             return count;
         }

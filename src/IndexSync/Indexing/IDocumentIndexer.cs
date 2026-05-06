@@ -14,10 +14,15 @@ public interface IDocumentIndexer
     /// The field is read from each document and removed before indexing.
     /// Ignored by non-ES targets.
     /// </param>
+    /// <param name="writeMode">
+    /// ES write mode: "index" (replace entire doc) or "update" (partial merge via doc_as_upsert).
+    /// Ignored by non-ES targets.
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Number of successfully processed documents.</returns>
     Task<int> BulkIndexAsync(string targetName, string idField,
         IReadOnlyList<Dictionary<string, object?>> documents,
         string? routingField = null,
+        string writeMode = "index",
         CancellationToken ct = default);
 }

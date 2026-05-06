@@ -29,6 +29,18 @@ public class TargetConfig
     /// </summary>
     public string? RoutingField { get; set; }
 
+    /// <summary>
+    /// Elasticsearch write mode: "index" (default) or "update".
+    /// 
+    /// - "index": Replaces the entire document (standard behavior).
+    /// - "update": Partial update using doc_as_upsert — only sets fields present in the document,
+    ///   preserving existing fields written by other jobs. Ideal when multiple jobs write
+    ///   different fields to the same document (e.g., content vs attachment_content).
+    /// 
+    /// Ignored by non-ES targets (MongoDB always uses $set partial update, SQL uses MERGE).
+    /// </summary>
+    public string WriteMode { get; set; } = "index";
+
     // ─── MongoDB / SQL Server ───
     /// <summary>Connection string for MongoDB or SQL Server target.</summary>
     public string? ConnectionString { get; set; }

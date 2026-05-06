@@ -18,6 +18,7 @@ public class NullIndexer : IDocumentIndexer
         string idField,
         IReadOnlyList<Dictionary<string, object?>> documents,
         string? routingField = null,
+        string writeMode = "index",
         CancellationToken ct = default)
     {
         // Pretend to index everything

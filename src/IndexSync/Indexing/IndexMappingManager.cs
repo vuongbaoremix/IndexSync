@@ -76,12 +76,22 @@ public class IndexMappingManager
 
     /// <summary>
     /// Apply a mapping file to a specific index.
+    /// If the index name contains a pattern (e.g. "messages-{Timestamp:yyyy.MM}"),
+    /// creates an Index Template instead of a regular index.
     /// </summary>
-    /// <param name="indexName">Elasticsearch index name (independent of filename).</param>
+    /// <param name="indexName">Elasticsearch index name or pattern.</param>
     /// <param name="filePath">Path to the JSON mapping file.</param>
     /// <param name="ct">Cancellation token.</param>
     public async Task ApplyMappingAsync(string indexName, string filePath, CancellationToken ct)
     {
+        // Route to template logic if index name has dynamic pattern
+        if (IndexPatternResolver.HasPattern(indexName))
+        {
+            await ApplyIndexTemplateAsync(indexName, filePath, ct);
+            _appliedIndices.Add(indexName);
+            return;
+        }
+
         try
         {
             var mappingJson = await File.ReadAllTextAsync(filePath, ct);
@@ -135,4 +145,70 @@ public class IndexMappingManager
             _logger.LogError(ex, "Error applying mapping for index '{Index}' from {File}", indexName, filePath);
         }
     }
+
+    /// <summary>
+    /// Create an Elasticsearch Index Template for dynamic index patterns.
+    /// The template auto-applies settings and mappings to all future indices
+    /// whose names match the derived wildcard pattern.
+    /// 
+    /// Example: pattern "messages-{Timestamp:yyyy.MM}" creates a template
+    /// matching "messages-*" that applies to messages-2026.01, messages-2026.02, etc.
+    /// </summary>
+    private async Task ApplyIndexTemplateAsync(string indexPattern, string filePath, CancellationToken ct)
+    {
+        try
+        {
+            var mappingJson = await File.ReadAllTextAsync(filePath, ct);
+            using var mappingDoc = JsonDocument.Parse(mappingJson);
+
+            var templatePattern = IndexPatternResolver.ToTemplatePattern(indexPattern);
+            var templateName = IndexPatternResolver.ToTemplateName(indexPattern);
+
+            // Build index template body:
+            // {
+            //   "index_patterns": ["messages-*"],
+            //   "template": { "settings": {...}, "mappings": {...} }
+            // }
+            var templateBody = new Dictionary<string, object>
+            {
+                ["index_patterns"] = new[] { templatePattern }
+            };
+
+            // Extract settings and mappings from the mapping file
+            var template = new Dictionary<string, object>();
+
+            if (mappingDoc.RootElement.TryGetProperty("settings", out var settings))
+                template["settings"] = JsonSerializer.Deserialize<object>(settings.GetRawText())!;
+
+            if (mappingDoc.RootElement.TryGetProperty("mappings", out var mappings))
+                template["mappings"] = JsonSerializer.Deserialize<object>(mappings.GetRawText())!;
+
+            templateBody["template"] = template;
+
+            var json = JsonSerializer.Serialize(templateBody, new JsonSerializerOptions { WriteIndented = false });
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = await _httpClient.PutAsync($"_index_template/{templateName}", content, ct);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation(
+                    "Created index template '{Template}' matching '{Pattern}' from '{File}'",
+                    templateName, templatePattern, Path.GetFileName(filePath));
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync(ct);
+                _logger.LogError(
+                    "Failed to create index template '{Template}': {Body}",
+                    templateName, body[..Math.Min(500, body.Length)]);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error creating index template for pattern '{Pattern}' from {File}",
+                indexPattern, filePath);
+        }
+    }
 }
+

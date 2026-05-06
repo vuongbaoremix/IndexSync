@@ -39,6 +39,7 @@ public class SqlServerIndexer : IDocumentIndexer, IAsyncDisposable
         string idField,
         IReadOnlyList<Dictionary<string, object?>> documents,
         string? routingField = null,
+        string writeMode = "index",
         CancellationToken ct = default)
     {
         if (documents.Count == 0) return 0;

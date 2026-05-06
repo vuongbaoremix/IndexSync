@@ -394,9 +394,64 @@ read_mode: "streaming"   # pipeline chỉ cần $$watermark_from, $$watermark_to
 
 | Giá trị | Đích | Upsert strategy |
 |:--------|:-----|:----------------|
-| `elasticsearch` | ES `_bulk` API (index action) | Ghi đè toàn bộ document theo `_id` |
+| `elasticsearch` | ES `_bulk` API | Mặc định ghi đè toàn bộ document. Dùng `write_mode: "update"` để partial update |
 | `mongodb` | MongoDB `BulkWrite` + `$set` | **Partial update** — chỉ set field có trong document |
 | `sqlserver` | SQL Server `MERGE` | Update column có trong batch, tùy chọn INSERT |
+
+### `write_mode` (Elasticsearch Partial Update)
+
+Mặc định Elasticsearch dùng action `index` — **ghi đè toàn bộ document**. Khi nhiều job cùng ghi vào chung 1 index
+với cùng `_id`, job chạy sau sẽ xóa mất field của job chạy trước.
+
+Cấu hình `write_mode: "update"` để dùng action `update` với `doc_as_upsert: true` — chỉ **merge các field có
+trong document**, giữ nguyên field cũ.
+
+```yaml
+write_mode: "index"    # (mặc định) Ghi đè toàn bộ document theo _id
+write_mode: "update"   # Partial update — chỉ set field có, không xóa field cũ
+```
+
+#### Ví dụ: 2 Job Ghi Chung 1 Index
+
+```yaml
+jobs:
+  # Job 1: Index nội dung tin nhắn
+  - name: "message_content"
+    source:
+      type: "mongodb"
+      # ... query lấy Id + Content
+    target:
+      index: "messages"
+      id_field: "Id"
+      write_mode: "update"      # ← Không xóa attachment_content
+
+  # Job 2: Index nội dung attachment
+  - name: "message_attachment"
+    source:
+      type: "mongodb"
+      # ... query lấy Id + AttachmentContent
+    target:
+      index: "messages"
+      id_field: "Id"
+      write_mode: "update"      # ← Không xóa content
+```
+
+Kết quả trên ES (bất kể job nào chạy trước):
+```json
+{
+  "Id": "123",
+  "content": "Xin chào",
+  "attachment_content": "Nội dung file đính kèm..."
+}
+```
+
+> [!TIP]
+> `write_mode: "update"` chỉ có tác dụng với target **Elasticsearch**. MongoDB đã luôn dùng `$set` (partial update),
+> SQL Server dùng MERGE (update column có trong batch). Cả hai đều không bị ảnh hưởng bởi cấu hình này.
+
+> [!WARNING]
+> `write_mode: "update"` **yêu cầu `id_field` phải có giá trị hợp lệ** trên mọi document. Nếu document không có
+> `_id`, ES sẽ trả về lỗi vì action `update` không hỗ trợ auto-generate ID.
 
 ### `mapping_file` (Elasticsearch Mapping)
 
@@ -457,6 +512,50 @@ target:
   id_field: "Id"
   routing_field: "ParentId"   # Giá trị của ParentId sẽ dùng làm routing key
 ```
+
+### `index` — Index Pattern (Dynamic Index Name)
+
+Ngoài tên index cố định (ví dụ: `"messages"`), bạn có thể dùng **index pattern** để tên index được tính toán
+**động** dựa trên nội dung của từng document. Cú pháp: `{FieldName}` hoặc `{FieldName:format}`.
+
+#### Cú Pháp Pattern
+
+| Pattern | Document | Kết quả |
+|:--------|:---------|:--------|
+| `messages-{Timestamp:yyyy.MM}` | `{"Timestamp": "2026-05-06T10:00:00Z"}` | `messages-2026.05` |
+| `messages-{Timestamp:yyyy.MM.dd}` | `{"Timestamp": "2026-05-06T10:00:00Z"}` | `messages-2026.05.06` |
+| `logs-{AppId}` | `{"AppId": 42}` | `logs-42` |
+| `data-{Region}-{Year}` | `{"Region": "vn", "Year": 2026}` | `data-vn-2026` |
+
+#### Ví dụ: Monthly Partitioning
+
+```yaml
+jobs:
+  - name: "messages"
+    source:
+      watermark:
+        column: "Timestamp"
+        type: "datetime"
+    target:
+      index: "messages-{Timestamp:yyyy.MM}"     # → messages-2026.01, messages-2026.02, ...
+      id_field: "Id"
+      mapping_file: "mappings/messages.json"    # Tự động tạo Index Template
+```
+
+#### Mapping và Index Template
+
+Khi `index` chứa pattern (`{...}`), hệ thống **tự động tạo Elasticsearch Index Template** thay vì tạo index trực tiếp.
+Template sẽ apply settings + mappings cho **tất cả index mới** khớp pattern.
+
+Ví dụ: pattern `messages-{Timestamp:yyyy.MM}` sẽ tạo template match `messages-*`.
+Khi ES nhận document đầu tiên cho `messages-2026.05`, index được tạo tự động với mapping đúng.
+
+> [!TIP]
+> **`FieldName` phải khớp chính xác** (case-sensitive) với tên field trong document sau khi transform.
+> Nếu script C# đã đổi tên field, hãy dùng tên mới trong pattern.
+
+> [!WARNING]
+> Index pattern **chỉ hỗ trợ target Elasticsearch**. Không áp dụng cho MongoDB hoặc SQL Server target.
 
 ### `insert_if_not_exists` (SQL Server Target)
 

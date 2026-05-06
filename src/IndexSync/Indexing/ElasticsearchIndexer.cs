@@ -53,6 +53,7 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
         string idField,
         IReadOnlyList<Dictionary<string, object?>> documents,
         string? routingField = null,
+        string writeMode = "index",
         CancellationToken ct = default)
     {
         if (documents.Count == 0) return 0;
@@ -60,12 +61,13 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
         int successCount = 0;
         int retries = 0;
         var docsToIndex = documents;
+        var isUpdateMode = writeMode.Equals("update", StringComparison.OrdinalIgnoreCase);
 
         while (retries <= _config.MaxRetries)
         {
             try
             {
-                var (success, failedDocs) = await ExecuteBulkAsync(indexName, idField, routingField, docsToIndex, ct);
+                var (success, failedDocs) = await ExecuteBulkAsync(indexName, idField, routingField, docsToIndex, isUpdateMode, ct);
                 successCount += success;
 
                 if (failedDocs.Count == 0)
@@ -104,13 +106,21 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
         string idField,
         string? routingField,
         IReadOnlyList<Dictionary<string, object?>> documents,
+        bool isUpdateMode,
         CancellationToken ct)
     {
         // Build NDJSON bulk payload
         var sb = new StringBuilder();
+        var hasPattern = IndexPatternResolver.HasPattern(indexName);
+
         foreach (var doc in documents)
         {
             var id = doc.TryGetValue(idField, out var idVal) ? idVal?.ToString() : null;
+
+            // Resolve dynamic index pattern per-document (e.g. "messages-{Timestamp:yyyy.MM}")
+            var resolvedIndex = hasPattern
+                ? IndexPatternResolver.Resolve(indexName, doc)
+                : indexName;
 
             // Extract routing value and strip the field so it doesn't appear in the document body
             string? routing = null;
@@ -120,16 +130,34 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
                 doc.Remove(routingField);
             }
 
-            // Action line — include routing only when present
-            if (routing != null)
-                sb.AppendLine(JsonSerializer.Serialize(new { index = new { _index = indexName, _id = id, routing } }));
-            else if (id != null)
-                sb.AppendLine(JsonSerializer.Serialize(new { index = new { _index = indexName, _id = id } }));
-            else
-                sb.AppendLine(JsonSerializer.Serialize(new { index = new { _index = indexName } }));
+            if (isUpdateMode)
+            {
+                // Update mode: partial merge using doc_as_upsert
+                // Action line: {"update": {"_index": "...", "_id": "..."}}
+                if (routing != null)
+                    sb.AppendLine(JsonSerializer.Serialize(new { update = new { _index = resolvedIndex, _id = id, routing } }));
+                else if (id != null)
+                    sb.AppendLine(JsonSerializer.Serialize(new { update = new { _index = resolvedIndex, _id = id } }));
+                else
+                    sb.AppendLine(JsonSerializer.Serialize(new { update = new { _index = resolvedIndex } }));
 
-            // Document line
-            sb.AppendLine(JsonSerializer.Serialize(doc, _jsonOptions));
+                // Document line: {"doc": {...}, "doc_as_upsert": true}
+                sb.AppendLine(JsonSerializer.Serialize(new { doc, doc_as_upsert = true }, _jsonOptions));
+            }
+            else
+            {
+                // Index mode: replace entire document (default)
+                // Action line: {"index": {"_index": "...", "_id": "..."}}
+                if (routing != null)
+                    sb.AppendLine(JsonSerializer.Serialize(new { index = new { _index = resolvedIndex, _id = id, routing } }));
+                else if (id != null)
+                    sb.AppendLine(JsonSerializer.Serialize(new { index = new { _index = resolvedIndex, _id = id } }));
+                else
+                    sb.AppendLine(JsonSerializer.Serialize(new { index = new { _index = resolvedIndex } }));
+
+                // Document line
+                sb.AppendLine(JsonSerializer.Serialize(doc, _jsonOptions));
+            }
         }
 
         var content = new StringContent(sb.ToString(), Encoding.UTF8, "application/x-ndjson");
@@ -147,10 +175,11 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
         using var jsonDoc = JsonDocument.Parse(responseBody);
         var root = jsonDoc.RootElement;
         var hasErrors = root.GetProperty("errors").GetBoolean();
+        var actionKey = isUpdateMode ? "update" : "index";
 
         if (!hasErrors)
         {
-            _logger.LogDebug("Bulk indexed {Count} documents to '{Index}'", documents.Count, indexName);
+            _logger.LogDebug("Bulk {Action} {Count} documents to '{Index}'", actionKey, documents.Count, indexName);
             return (documents.Count, []);
         }
 
@@ -161,7 +190,7 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
 
         for (int i = 0; i < items.GetArrayLength(); i++)
         {
-            var item = items[i].GetProperty("index");
+            var item = items[i].GetProperty(actionKey);
             var status = item.GetProperty("status").GetInt32();
 
             if (status is >= 200 and < 300)
@@ -178,8 +207,8 @@ public class ElasticsearchIndexer : IDocumentIndexer, IAsyncDisposable
             }
         }
 
-        _logger.LogWarning("Bulk index: {Success} succeeded, {Failed} failed in '{Index}'",
-            successCount, failed.Count, indexName);
+        _logger.LogWarning("Bulk {Action}: {Success} succeeded, {Failed} failed in '{Index}'",
+            actionKey, successCount, failed.Count, indexName);
 
         return (successCount, failed);
     }
