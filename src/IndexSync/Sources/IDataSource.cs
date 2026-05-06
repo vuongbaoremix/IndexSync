@@ -22,4 +22,11 @@ public interface IDataSource
     /// For Int64 watermarks: returns the maximum watermark value found in rows, or null if no rows.
     /// </returns>
     Task<string?> ReadAsync(string? watermarkValue, ChannelWriter<Dictionary<string, object?>> writer, CancellationToken ct, long windowSizeOverride = 0);
+
+    /// <summary>
+    /// Query the current maximum watermark value from the source (Int64 only).
+    /// Used by catch-up logic to determine if sync has reached the end or is still behind.
+    /// Returns null if not configured or not applicable (DateTime watermarks).
+    /// </summary>
+    Task<long?> GetMaxWatermarkAsync(CancellationToken ct);
 }

@@ -67,6 +67,11 @@ public class SyncJobWorker : BackgroundService
         int consecutiveEmptyCycles = 0;
         const int MaxWindowMultiplier = 32; // Max 32x original window size
 
+        // Cached max ID for Int64 catch-up detection (refreshed every 30s)
+        long? cachedMaxId = null;
+        DateTime cachedMaxIdExpiry = DateTime.MinValue;
+        const int MaxIdCacheSeconds = 30;
+
         while (!stoppingToken.IsCancellationRequested)
         {
             cycleNumber++;
@@ -124,6 +129,51 @@ public class SyncJobWorker : BackgroundService
                     {
                         var lagThreshold = DateTimeOffset.UtcNow.AddSeconds(-_job.Source.PollingIntervalSeconds);
                         isCatchingUp = wmDto.UtcDateTime < lagThreshold.UtcDateTime;
+                    }
+                }
+                else if (!isDateTime && inMemoryWatermark != null)
+                {
+                    // Int64: query max ID to determine if still catching up (with cache)
+                    if (DateTime.UtcNow >= cachedMaxIdExpiry)
+                    {
+                        cachedMaxId = await _source.GetMaxWatermarkAsync(stoppingToken);
+                        cachedMaxIdExpiry = DateTime.UtcNow.AddSeconds(MaxIdCacheSeconds);
+                        if (cachedMaxId.HasValue)
+                            _logger.LogDebug("[{Job}] Max ID refreshed: {MaxId} (cached for {Sec}s)",
+                                _job.Name, cachedMaxId.Value, MaxIdCacheSeconds);
+                    }
+
+                    if (cachedMaxId.HasValue && long.TryParse(inMemoryWatermark, out var currentId))
+                    {
+                        isCatchingUp = currentId < cachedMaxId.Value;
+                        if (isCatchingUp)
+                        {
+                            _logger.LogDebug("[{Job}] Int64 catch-up: current={Current}, max={Max}, gap={Gap}",
+                                _job.Name, currentId, cachedMaxId.Value, cachedMaxId.Value - currentId);
+                                
+                            // If we got NO data in this window, we are stuck in an empty gap.
+                            // We MUST manually advance the watermark and save the checkpoint, 
+                            // otherwise the next cycle will query the exact same window.
+                            if (!hasData)
+                            {
+                                var nextId = Math.Min(currentId + effectiveWindowSize, cachedMaxId.Value);
+                                inMemoryWatermark = nextId.ToString();
+                                
+                                if (!(isDevMode && _config.DevMode!.SkipCheckpoint))
+                                {
+                                    var newCheckpoint = new IndexSync.Checkpoints.Checkpoint
+                                    {
+                                        JobName = _job.Name,
+                                        WatermarkValue = inMemoryWatermark,
+                                        WatermarkType = "int64",
+                                        UpdatedAt = DateTime.UtcNow
+                                    };
+                                    await _checkpointStore.SaveAsync(newCheckpoint, stoppingToken);
+                                }
+                                _logger.LogInformation("[{Job}] Fast-forwarded Int64 watermark across empty gap: {From} -> {To}", 
+                                    _job.Name, currentId, nextId);
+                            }
+                        }
                     }
                 }
 

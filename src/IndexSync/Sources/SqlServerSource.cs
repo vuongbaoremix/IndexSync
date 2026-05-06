@@ -8,6 +8,7 @@ public class SqlServerSource : IDataSource
 {
     private readonly SourceConfig _config;
     private readonly string _queryTemplate;
+    private readonly string? _maxIdQuery;
     private readonly ILogger<SqlServerSource> _logger;
     private readonly DevModeConfig? _devMode;
 
@@ -21,6 +22,24 @@ public class SqlServerSource : IDataSource
             throw new ArgumentException("QueryFile is required for SQL Server source");
 
         _queryTemplate = File.ReadAllText(config.QueryFile);
+
+        // Load max ID query for Int64 catch-up detection
+        if (!string.IsNullOrEmpty(config.Watermark.MaxIdQueryFile))
+        {
+            var maxIdPath = Path.IsPathRooted(config.Watermark.MaxIdQueryFile)
+                ? config.Watermark.MaxIdQueryFile
+                : Path.Combine(AppContext.BaseDirectory, config.Watermark.MaxIdQueryFile);
+
+            if (File.Exists(maxIdPath))
+            {
+                _maxIdQuery = File.ReadAllText(maxIdPath);
+                logger.LogInformation("[SqlServerSource] Max ID query loaded from {Path}", maxIdPath);
+            }
+            else
+            {
+                logger.LogWarning("[SqlServerSource] Max ID query file not found: {Path}", maxIdPath);
+            }
+        }
     }
 
     public async Task<string?> ReadAsync(
@@ -198,4 +217,28 @@ public class SqlServerSource : IDataSource
     }
 
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
+
+    public async Task<long?> GetMaxWatermarkAsync(CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(_maxIdQuery)) return null;
+
+        try
+        {
+            await using var conn = new SqlConnection(_config.ConnectionString);
+            await conn.OpenAsync(ct);
+
+            await using var cmd = new SqlCommand(_maxIdQuery, conn);
+            cmd.CommandTimeout = 30;
+
+            var result = await cmd.ExecuteScalarAsync(ct);
+            if (result == null || result == DBNull.Value) return null;
+
+            return Convert.ToInt64(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[SqlServerSource] Failed to query max watermark");
+            return null;
+        }
+    }
 }

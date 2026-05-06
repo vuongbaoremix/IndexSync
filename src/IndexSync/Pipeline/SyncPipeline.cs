@@ -55,12 +55,9 @@ public class SyncPipeline
 
         // Get current checkpoint
         // Priority: watermarkOverride (in-memory) → checkpoint store → null
-        string? currentWatermark;
-        if (skipCheckpoint)
-        {
-            currentWatermark = watermarkOverride;
-        }
-        else
+        string? currentWatermark = watermarkOverride;
+        
+        if (string.IsNullOrEmpty(currentWatermark) && !skipCheckpoint)
         {
             var checkpoint = await _checkpointStore.GetAsync(_job.Name, ct);
             currentWatermark = checkpoint?.WatermarkValue;

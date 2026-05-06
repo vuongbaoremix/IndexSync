@@ -242,6 +242,8 @@ jobs:
         overlap_seconds: 60         # Lùi watermark_from lại Ns để bắt transaction chậm
         window_size: 3600           # Max giây (datetime) hoặc ID range (int64) mỗi cycle. 0 = không giới hạn
         initial_watermark: "2025-01-01T00:00:00Z"  # Điểm bắt đầu lần chạy đầu tiên
+        max_id_query_file: ""       # Int64 only (SQL): file query trả về MAX(Id) để detect catch-up
+        # max_id_pipeline_file: ""  # Int64 only (MongoDB): file pipeline trả về max Id
 
       polling_interval_seconds: 5   # Thời gian nghỉ giữa 2 cycle khi đã bắt kịp "now"
       batch_size: 5000              # SQL: FETCH N rows. MongoDB: cursor batch size
@@ -336,6 +338,50 @@ initial_watermark: "2025-01-01T00:00:00Z"
 # Int64: số nguyên dạng string
 initial_watermark: "100000"
 ```
+
+### `max_id_query_file` / `max_id_pipeline_file` — Int64 Catch-Up Detection
+
+Khi watermark type là `datetime`, hệ thống so sánh watermark với `DateTime.UtcNow` để biết đã sync hết chưa.
+Với `int64`, **không có khái niệm "now"** — nếu ID không liên tục (có gaps), window trượt qua vùng trống
+sẽ trả về 0 rows và hệ thống **sleep sai** mặc dù vẫn còn dữ liệu phía sau.
+
+Cấu hình `max_id_query_file` (SQL Server) hoặc `max_id_pipeline_file` (MongoDB) để hệ thống query
+**max ID hiện tại** từ source database. Kết quả được **cache 30 giây** để tránh query quá nhiều.
+
+```yaml
+# SQL Server
+watermark:
+  type: "int64"
+  column: "Id"
+  window_size: 10000
+  max_id_query_file: "queries/max_id.sql"
+```
+
+Ví dụ file `queries/max_id.sql`:
+```sql
+SELECT MAX(Id) FROM dbo.Messages
+```
+
+```yaml
+# MongoDB
+watermark:
+  type: "int64"
+  column: "seq"
+  window_size: 10000
+  max_id_pipeline_file: "queries/max_seq.json"
+```
+
+Ví dụ file `queries/max_seq.json`:
+```json
+[
+  { "$group": { "_id": null, "maxSeq": { "$max": "$seq" } } }
+]
+```
+
+> [!TIP]
+> Nếu không cấu hình `max_id_query_file` / `max_id_pipeline_file`, Int64 watermark sẽ hoạt động
+> như trước (không detect catch-up, sleep ngay khi gặp empty cycle).
+> **Khuyên dùng** cấu hình để tận dụng adaptive window expansion qua khoảng trống ID.
 
 ### `read_mode` (chỉ MongoDB)
 

@@ -176,34 +176,75 @@ Kết quả sau khi thay thế:
 
 ## Watermark Kiểu Int64
 
-Dùng khi collection có field số tự tăng:
+Dùng khi collection có field số (tự tăng hoặc ID dạng số tăng dần).
 
+### Ví dụ 1: Không giới hạn Window Size (`window_size: 0`)
+
+Khi `window_size: 0`, `$$watermark_to` sẽ là `long.MaxValue`. Trong pipeline chính, bạn chỉ cần dùng `$gt`.
+
+**Pipeline đọc dữ liệu** (`queries/documents.json`):
 ```json
 [
   {
     "$match": {
-      "sequence": {
-        "$gt": "$$watermark_from"
-      }
+      "seq": { "$gt": "$$watermark_from" }
     }
   },
   {
-    "$sort": { "sequence": 1 }
+    "$sort": { "seq": 1 }
   }
 ]
 ```
 
-Config:
+**Config** (`sync.yaml`):
 ```yaml
 watermark:
-  column: "sequence"
+  column: "seq"
   type: "int64"
-  overlap_seconds: 0
+  window_size: 0
 ```
 
-> [!NOTE]
-> Với `int64`, `$$watermark_to` là `long.MaxValue` nếu `window_size: 0` → không cần điều kiện `$lte`.
-> Nếu dùng `window_size`, nên thêm `"$lte": "$$watermark_to"` vào `$match`.
+> [!WARNING]
+> Nếu ID không liên tục (có khoảng trống - gaps), hệ thống có thể tưởng đã sync xong và chuyển sang trạng thái sleep. 
+> Để khắc phục điều này, hãy dùng cấu hình `max_id_pipeline_file` như ví dụ 2.
+
+### Ví dụ 2: Phân trang theo Window Size và Detect Catch-Up (Khuyên Dùng)
+
+Khi có khoảng trống trong ID, hệ thống cần biết Max ID hiện tại để không bị sleep sai. Bạn cần thêm một file pipeline thứ hai (`max_id_pipeline_file`) và thêm điều kiện `$lte: $$watermark_to` vào pipeline chính để giới hạn số lượng lấy ra mỗi cycle.
+
+**Pipeline đọc dữ liệu** (`queries/documents.json`):
+```json
+[
+  {
+    "$match": {
+      "seq": {
+        "$gt": "$$watermark_from",
+        "$lte": "$$watermark_to"
+      }
+    }
+  },
+  {
+    "$sort": { "seq": 1 }
+  }
+]
+```
+
+**Pipeline lấy Max ID** (`queries/max_seq.json`):
+```json
+[
+  { "$group": { "_id": null, "maxSeq": { "$max": "$seq" } } }
+]
+```
+
+**Config** (`sync.yaml`):
+```yaml
+watermark:
+  column: "seq"
+  type: "int64"
+  window_size: 10000          # Đọc tối đa 10k ID mỗi cycle
+  initial_watermark: "0"      # Bắt đầu từ ID 0
+  max_id_pipeline_file: "queries/max_seq.json" # Rất quan trọng để bypass qua các vùng ID rỗng (gaps)
+```
 
 ---
 

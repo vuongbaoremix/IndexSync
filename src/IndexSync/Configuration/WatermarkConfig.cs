@@ -30,4 +30,20 @@ public class WatermarkConfig
     /// If not set, DateTime defaults to 1753-01-01 (full historical sync).
     /// </summary>
     public string? InitialWatermark { get; set; }
+
+    /// <summary>
+    /// Path to SQL query file that returns the current max watermark value (Int64 only).
+    /// The query must return a single scalar value (e.g., SELECT MAX(Id) FROM MyTable).
+    /// Used to determine if the sync is still catching up or has reached the end.
+    /// Without this, Int64 watermarks cannot detect gaps and will sleep prematurely.
+    /// </summary>
+    public string? MaxIdQueryFile { get; set; }
+
+    /// <summary>
+    /// Path to MongoDB aggregation pipeline file that returns the current max watermark value (Int64 only).
+    /// The pipeline must return a single document with a field matching the watermark column name.
+    /// Example: [{"$group": {"_id": null, "maxId": {"$max": "$seq"}}}]
+    /// Used to determine if the sync is still catching up or has reached the end.
+    /// </summary>
+    public string? MaxIdPipelineFile { get; set; }
 }

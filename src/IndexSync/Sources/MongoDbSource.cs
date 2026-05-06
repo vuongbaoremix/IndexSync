@@ -10,6 +10,7 @@ public class MongoDbSource : IDataSource
 {
     private readonly SourceConfig _config;
     private readonly BsonDocument[] _pipelineTemplate;
+    private readonly BsonDocument[]? _maxIdPipelineTemplate;
     private readonly ILogger<MongoDbSource> _logger;
     private readonly DevModeConfig? _devMode;
 
@@ -26,6 +27,27 @@ public class MongoDbSource : IDataSource
         _pipelineTemplate = BsonSerializer.Deserialize<BsonArray>(pipelineJson)
             .Select(v => v.AsBsonDocument)
             .ToArray();
+
+        // Load max ID pipeline for Int64 catch-up detection
+        if (!string.IsNullOrEmpty(config.Watermark.MaxIdPipelineFile))
+        {
+            var maxIdPath = Path.IsPathRooted(config.Watermark.MaxIdPipelineFile)
+                ? config.Watermark.MaxIdPipelineFile
+                : Path.Combine(AppContext.BaseDirectory, config.Watermark.MaxIdPipelineFile);
+
+            if (File.Exists(maxIdPath))
+            {
+                var maxIdJson = File.ReadAllText(maxIdPath);
+                _maxIdPipelineTemplate = BsonSerializer.Deserialize<BsonArray>(maxIdJson)
+                    .Select(v => v.AsBsonDocument)
+                    .ToArray();
+                logger.LogInformation("[MongoDbSource] Max ID pipeline loaded from {Path}", maxIdPath);
+            }
+            else
+            {
+                logger.LogWarning("[MongoDbSource] Max ID pipeline file not found: {Path}", maxIdPath);
+            }
+        }
     }
 
     public async Task<string?> ReadAsync(
@@ -378,4 +400,47 @@ public class MongoDbSource : IDataSource
         };
     }
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
+
+    public async Task<long?> GetMaxWatermarkAsync(CancellationToken ct)
+    {
+        if (_maxIdPipelineTemplate == null) return null;
+
+        try
+        {
+            var client     = new MongoClient(_config.ConnectionString);
+            var db         = client.GetDatabase(_config.Database);
+            var collection = db.GetCollection<BsonDocument>(_config.Collection);
+
+            var pipeline = _maxIdPipelineTemplate
+                .Select(doc => doc.DeepClone().AsBsonDocument)
+                .ToList();
+
+            using var cursor = await collection.AggregateAsync<BsonDocument>(
+                PipelineDefinition<BsonDocument, BsonDocument>.Create(pipeline),
+                cancellationToken: ct);
+
+            if (await cursor.MoveNextAsync(ct))
+            {
+                var firstDoc = cursor.Current.FirstOrDefault();
+                if (firstDoc != null)
+                {
+                    // Try to find the max value — look for any numeric field (skip _id: null)
+                    foreach (var element in firstDoc)
+                    {
+                        if (element.Name == "_id") continue;
+                        if (element.Value.IsInt64) return element.Value.AsInt64;
+                        if (element.Value.IsInt32) return element.Value.AsInt32;
+                        if (element.Value.IsDouble) return (long)element.Value.AsDouble;
+                    }
+                }
+            }
+
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[MongoDbSource] Failed to query max watermark");
+            return null;
+        }
+    }
 }
