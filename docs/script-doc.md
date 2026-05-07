@@ -151,6 +151,102 @@ log($"File size: {bytes.Length} bytes");
 
 Log xuất hiện ở mức `Information` trong console/Serilog.
 
+### `mongodb` — MongoDB Client (Optional)
+
+Cấu hình trong `sync.yaml`:
+```yaml
+script_mongodb:
+  connection_string: "${SCRIPT_MONGO_URI}"
+  database: "mydb"
+```
+
+> [!NOTE]
+> Nếu **không cấu hình** `script_mongodb`, biến `mongodb` trong script sẽ là `null`.
+> Luôn kiểm tra `mongodb != null` trước khi sử dụng.
+
+```csharp
+// ── Tìm document theo filter ─────────────────────────────────
+var accounts = await mongodb.FindAsync("account", "{\"CategoryID\": 5}", limit: 50);
+
+// ── Tìm 1 document ──────────────────────────────────────────
+var category = await mongodb.FindOneAsync("category", $"{{\"_id\": {doc["CategoryID"]}}}");
+if (category != null)
+    doc["CategoryName"] = category["Name"];
+
+// ── Chạy aggregation pipeline ────────────────────────────────
+var stats = await mongodb.AggregateAsync("message",
+    "[{\"$group\": {\"_id\": \"$AccountID\", \"count\": {\"$sum\": 1}}}]",
+    limit: 100);
+
+// ── Đếm document ────────────────────────────────────────────
+long total = await mongodb.CountAsync("message", "{\"AccountID\": 123}");
+```
+
+### `sqlserver` — SQL Server Client (Optional)
+
+Cấu hình trong `sync.yaml`:
+```yaml
+script_sqlserver:
+  connection_string: "${SCRIPT_SQL_CONN}"
+```
+
+> [!NOTE]
+> Nếu **không cấu hình** `script_sqlserver`, biến `sqlserver` trong script sẽ là `null`.
+
+```csharp
+// ── Query nhiều dòng ──────────────────────────────────────────
+var rows = await sqlserver.QueryAsync("SELECT TOP 10 * FROM Categories WHERE Disabled = 0");
+
+// ── Query 1 dòng ─────────────────────────────────────────────
+var cat = await sqlserver.QueryFirstAsync($"SELECT Name FROM Categories WHERE Id = {doc["CategoryID"]}");
+if (cat != null)
+    doc["CategoryName"] = cat["Name"];
+
+// ── Scalar (1 giá trị) ──────────────────────────────────────
+var count = await sqlserver.ScalarAsync("SELECT COUNT(*) FROM Messages");
+
+// ── Execute (INSERT/UPDATE/DELETE) ──────────────────────────
+int affected = await sqlserver.ExecuteAsync($"UPDATE Accounts SET Synced = 1 WHERE Id = {doc["Id"]}");
+```
+
+### `elastic` — Elasticsearch Client (Optional)
+
+**Tự động sử dụng cấu hình `elasticsearch` global** nếu không khai báo riêng.
+Chỉ cần cấu hình riêng khi muốn kết nối đến cluster ES khác:
+
+```yaml
+# Nếu cần ES cluster khác cho script (tùy chọn)
+script_elasticsearch:
+  urls: ["https://other-es:9200"]
+  username: "admin"
+  password: "${OTHER_ES_PASSWORD}"
+  ignore_ssl_errors: true
+```
+
+```csharp
+// ── Search ───────────────────────────────────────────────────
+string json = await elastic.SearchAsync("accounts", """
+  {"query": {"term": {"origID": "ABC123"}}, "size": 1}
+""");
+
+// ── Get document by ID ───────────────────────────────────────
+string? docJson = await elastic.GetAsync("accounts", "12345");
+if (docJson != null)
+    log($"Found: {docJson}");
+
+// ── Index (upsert) ──────────────────────────────────────────
+await elastic.IndexAsync("logs", "log-1", """{"level": "info", "msg": "done"}""");
+
+// ── Partial update ──────────────────────────────────────────
+await elastic.UpdateAsync("accounts", "12345", """{"doc": {"status": "active"}}""");
+
+// ── Delete ──────────────────────────────────────────────────
+bool deleted = await elastic.DeleteAsync("accounts", "12345");
+
+// ── Raw request (cho API chưa được wrap) ─────────────────────
+string result = await elastic.RawAsync("POST", "my-index/_refresh");
+```
+
 ---
 
 ## Hàm Hỗ Trợ (Helper Methods)

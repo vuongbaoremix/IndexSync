@@ -14,6 +14,9 @@ public class RoslynScriptEngine : IScriptEngine
     private readonly HttpClient _sharedHttpClient;
     private readonly TikaClient? _tikaClient;
     private readonly MinioStorage? _minioClient;
+    private readonly ScriptMongoDbClient? _mongoDbClient;
+    private readonly ScriptSqlServerClient? _sqlServerClient;
+    private readonly ScriptElasticClient? _elasticClient;
 
     public RoslynScriptEngine(ILogger<RoslynScriptEngine> logger, SyncConfig config)
     {
@@ -50,6 +53,44 @@ public class RoslynScriptEngine : IScriptEngine
             _logger.LogInformation("MinIO client configured: {Endpoint}", minioEndpoint);
         }
 
+        // MongoDB client for scripts (optional)
+        if (config.ScriptMongodb != null && !string.IsNullOrEmpty(config.ScriptMongodb.ConnectionString)
+            && !string.IsNullOrEmpty(config.ScriptMongodb.Database))
+        {
+            _mongoDbClient = new ScriptMongoDbClient(
+                config.ScriptMongodb.ConnectionString,
+                config.ScriptMongodb.Database);
+            _logger.LogInformation("Script MongoDB client configured: {Database}", config.ScriptMongodb.Database);
+        }
+
+        // SQL Server client for scripts (optional)
+        if (config.ScriptSqlserver != null && !string.IsNullOrEmpty(config.ScriptSqlserver.ConnectionString))
+        {
+            _sqlServerClient = new ScriptSqlServerClient(config.ScriptSqlserver.ConnectionString);
+            _logger.LogInformation("Script SQL Server client configured");
+        }
+
+        // Elasticsearch client for scripts (optional — falls back to global ES config)
+        if (config.ScriptElasticsearch != null && config.ScriptElasticsearch.Urls.Count > 0)
+        {
+            _elasticClient = new ScriptElasticClient(
+                config.ScriptElasticsearch.Urls.First(),
+                config.ScriptElasticsearch.Username,
+                config.ScriptElasticsearch.Password,
+                config.ScriptElasticsearch.IgnoreSslErrors);
+            _logger.LogInformation("Script Elasticsearch client configured: {Url}", config.ScriptElasticsearch.Urls.First());
+        }
+        else if (config.Elasticsearch.Urls.Count > 0)
+        {
+            // Reuse global ES config
+            _elasticClient = new ScriptElasticClient(
+                config.Elasticsearch.Urls.First(),
+                config.Elasticsearch.Username,
+                config.Elasticsearch.Password,
+                config.Elasticsearch.IgnoreSslErrors);
+            _logger.LogInformation("Script Elasticsearch client reusing global config: {Url}", config.Elasticsearch.Urls.First());
+        }
+
         // Configure script options with common imports + HTTP/IO references
         _options = ScriptOptions.Default
             .WithEmitDebugInformation(true)       // embeds line numbers in PDB for runtime stack traces
@@ -67,7 +108,10 @@ public class RoslynScriptEngine : IScriptEngine
                 typeof(System.Net.IPAddress).Assembly,
                 typeof(System.IO.Stream).Assembly,
                 typeof(System.Text.Encoding).Assembly,
-                typeof(TikaClient).Assembly
+                typeof(TikaClient).Assembly,
+                typeof(MongoDB.Bson.BsonDocument).Assembly,
+                typeof(MongoDB.Driver.MongoClient).Assembly,
+                typeof(Microsoft.Data.SqlClient.SqlConnection).Assembly
             )
             .AddImports(
                 "System",
@@ -159,6 +203,9 @@ public class RoslynScriptEngine : IScriptEngine
             http = _sharedHttpClient,
             tika = _tikaClient ?? new TikaClient("http://localhost:9998"),
             minio = _minioClient ?? new MinioStorage("localhost:9000", "", "", null, false),
+            mongodb = _mongoDbClient,
+            sqlserver = _sqlServerClient,
+            elastic = _elasticClient,
             log = msg => _logger.LogInformation("[{ScriptName}] {Message}", name, msg)
         };
 
